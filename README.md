@@ -1,5 +1,7 @@
 # Folio
 
+**Live:** https://foliostudy.netlify.app
+
 A calm, local-first PDF study reader: a bookshelf library, a book-like reader with a WebGL page curl,
 annotations, notes and study tools. Everything is stored in your browser (IndexedDB). Nothing is uploaded.
 
