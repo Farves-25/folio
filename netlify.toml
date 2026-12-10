@@ -1,0 +1,20 @@
+# Netlify: build the Angular app and serve it as a single-page app.
+[build]
+  command = "npm ci && npm run build"
+  publish = "dist/folio/browser"
+
+[build.environment]
+  NODE_VERSION = "24"
+
+# Every route (/library, /read/…, /notes, …) is handled by the app.
+[[redirects]]
+  from = "/*"
+  to = "/index.html"
+  status = 200
+
+[[headers]]
+  for = "/*"
+  [headers.values]
+    X-Content-Type-Options = "nosniff"
+    Referrer-Policy = "strict-origin-when-cross-origin"
+    X-Frame-Options = "DENY"

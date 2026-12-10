@@ -1,0 +1,75 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>Folio</title>
+    <base href="/" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+    <meta name="description" content="Folio, a calm PDF study reader" />
+    <meta name="theme-color" content="#f4efe6" />
+    <link rel="icon" type="image/svg+xml" href="favicon.svg" />
+    <script>
+      // Apply the last theme before first paint so neither the splash nor the app flashes.
+      (function () {
+        var theme = 'light';
+        var motion = 'full';
+        try {
+          var boot = JSON.parse(localStorage.getItem('folio:boot') || 'null');
+          if (boot && boot.theme) {
+            theme = boot.theme;
+            motion = boot.motion || motion;
+          } else if (matchMedia('(prefers-color-scheme: dark)').matches) {
+            theme = 'dark';
+          }
+          if (!boot && matchMedia('(prefers-reduced-motion: reduce)').matches) motion = 'reduce';
+        } catch (e) {}
+        var root = document.documentElement;
+        root.dataset.theme = theme;
+        root.dataset.motion = motion;
+        root.style.colorScheme = theme === 'dark' ? 'dark' : 'light';
+        var colors = { light: '#f4efe6', dark: '#1d1c1a', sepia: '#efe3c8' };
+        document.querySelector('meta[name="theme-color"]').setAttribute('content', colors[theme] || colors.light);
+      })();
+    </script>
+    <style>
+      /* Splash: inline so it renders before the stylesheet arrives. */
+      .fo-splash {
+        position: fixed;
+        inset: 0;
+        display: grid;
+        place-items: center;
+        background: var(--bg, #f4efe6);
+        color: var(--ink, #2a2520);
+        font-family: 'Newsreader Variable', 'Iowan Old Style', Georgia, serif;
+      }
+      html[data-theme='dark'] .fo-splash { background: #1d1c1a; color: #ebe5da; }
+      html[data-theme='sepia'] .fo-splash { background: #efe3c8; color: #3a2e1f; }
+      .fo-splash__inner { display: flex; flex-direction: column; align-items: center; gap: 18px; }
+      .fo-splash__mark { font-size: 40px; letter-spacing: -0.01em; font-weight: 500; }
+      .fo-splash__bar { width: 120px; height: 2px; border-radius: 2px; overflow: hidden; background: rgba(127, 110, 90, 0.18); }
+      .fo-splash__bar::after {
+        content: ''; display: block; width: 40%; height: 100%; border-radius: 2px;
+        background: currentColor; opacity: 0.55; animation: fo-splash 1.1s cubic-bezier(0.45, 0, 0.55, 1) infinite;
+      }
+      html[data-motion='reduce'] .fo-splash__bar::after { animation: none; width: 100%; opacity: 0.25; }
+      .fo-splash__msg { font: 14px/1.5 system-ui, sans-serif; opacity: 0.7; max-width: 30rem; text-align: center; padding: 0 24px; }
+      .fo-splash__btn {
+        font: 500 14px system-ui, sans-serif; padding: 8px 16px; border-radius: 8px; border: 1px solid currentColor;
+        background: transparent; color: inherit; cursor: pointer;
+      }
+      @keyframes fo-splash { from { transform: translateX(-100%); } to { transform: translateX(250%); } }
+    </style>
+  </head>
+  <body>
+    <fo-root>
+      <div class="fo-splash" role="status" aria-live="polite">
+        <div class="fo-splash__inner">
+          <div class="fo-splash__mark">Folio</div>
+          <div class="fo-splash__bar" aria-hidden="true"></div>
+          <span style="position: absolute; left: -9999px">Opening your library…</span>
+        </div>
+      </div>
+    </fo-root>
+    <noscript>Folio needs JavaScript to run.</noscript>
+  </body>
+</html>
