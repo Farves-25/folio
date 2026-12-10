@@ -1,3 +1,4 @@
+import { ReaderChrome } from '../services/reader-chrome.service';
 import { ChangeDetectionStrategy, Component, computed, inject } from '@angular/core';
 import { AnnotationsPanelComponent } from '../../annotations/components/annotations-panel.component';
 import type { ReaderSidebarTab } from '../../core/models';
@@ -22,7 +23,8 @@ const TABS: readonly { id: ReaderSidebarTab; label: string; icon: IconName }[] =
   changeDetection: ChangeDetectionStrategy.OnPush,
   host: { class: 'flex h-full min-h-0 flex-col' },
   template: `
-    <div class="flex shrink-0 items-center gap-0.5 border-b border-line px-2 py-1.5" role="tablist" aria-label="Sidebar" (keydown)="onTabKey($event)">
+    <div class="flex shrink-0 items-center gap-1 border-b border-line px-2 py-1.5">
+    <div class="flex min-w-0 flex-1 items-center gap-0.5" role="tablist" aria-label="Sidebar" (keydown)="onTabKey($event)">
       @for (t of tabs; track t.id) {
         <button
           type="button"
@@ -39,6 +41,11 @@ const TABS: readonly { id: ReaderSidebarTab; label: string; icon: IconName }[] =
           <fo-icon [name]="t.icon" [size]="17" />
         </button>
       }
+    </div>
+    <span class="h-5 w-px shrink-0 bg-line" aria-hidden="true"></span>
+    <button type="button" class="icon-btn h-9 w-9 shrink-0" aria-label="Close sidebar" title="Close sidebar (Ctrl+B)" (click)="chrome.closeSidebar()">
+      <fo-icon name="x" [size]="17" />
+    </button>
     </div>
     <div class="shrink-0 px-4 pt-3 pb-1">
       <h2 class="eyebrow">{{ title() }}</h2>
@@ -66,6 +73,7 @@ const TABS: readonly { id: ReaderSidebarTab; label: string; icon: IconName }[] =
 })
 export class ReaderSidebarComponent {
   private readonly ui = inject(AppStore).ui;
+  protected readonly chrome = inject(ReaderChrome);
   protected readonly tabs = TABS;
   protected readonly tab = computed(() => this.ui.panels().readerSidebar.tab);
   protected readonly title = computed(() => TABS.find((t) => t.id === this.tab())?.label ?? '');

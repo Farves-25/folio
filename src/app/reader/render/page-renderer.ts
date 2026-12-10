@@ -38,6 +38,9 @@ export class RenderCancelled extends Error {
   }
 }
 
+/** Requests at or above this priority (thumbnails) are never pruned by the page views. */
+export const BACKGROUND_PRIORITY = 8;
+
 /** Largest canvas we render a page into (pixels). Beyond this zoom gets softer, not slower. */
 export const MAX_PAGE_PIXELS = 16_000_000;
 
@@ -110,11 +113,14 @@ export class PageRenderer {
     return promise;
   }
 
-  /** Drop queued work for pages that are no longer wanted. Running renders finish. */
+  /**
+   * Drop queued page renders that are no longer wanted. Background work
+   * (thumbnails, priority >= BACKGROUND_PRIORITY) is kept; running renders finish.
+   */
   prune(keep: (page: number, width: number) => boolean): void {
     for (let i = this.queue.length - 1; i >= 0; i--) {
       const job = this.queue[i];
-      if (job && !keep(job.page, job.width)) {
+      if (job && job.priority < BACKGROUND_PRIORITY && !keep(job.page, job.width)) {
         this.queue.splice(i, 1);
         job.reject(new RenderCancelled());
       }

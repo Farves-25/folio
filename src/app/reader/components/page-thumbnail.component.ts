@@ -1,5 +1,6 @@
 import { ChangeDetectionStrategy, Component, ElementRef, type OnDestroy, effect, inject, input, signal, untracked, viewChild } from '@angular/core';
 import { ReaderSession } from '../reader-session';
+import { BACKGROUND_PRIORITY, RenderCancelled } from '../render/page-renderer';
 import { ReaderAppearance } from '../services/reader-appearance.service';
 
 /** Small page preview, rendered lazily at low priority. */
@@ -24,7 +25,7 @@ export class PageThumbnailComponent implements OnDestroy {
   readonly page = input.required<number>();
   readonly width = input(112);
   readonly height = input(150);
-  readonly priority = input(8);
+  readonly priority = input(BACKGROUND_PRIORITY);
   protected readonly ready = signal(false);
   private readonly canvas = viewChild.required<ElementRef<HTMLCanvasElement>>('canvas');
 
@@ -37,8 +38,9 @@ export class PageThumbnailComponent implements OnDestroy {
       if (!renderer) return;
       let cancelled = false;
       onCleanup(() => (cancelled = true));
-      untracked(() => {
-        this.ready.set(false);
+      let retry: ReturnType<typeof setTimeout> | null = null;
+      onCleanup(() => retry !== null && clearTimeout(retry));
+      const load = (attempt: number): void => {
         renderer
           .request(page, px, dark, this.priority())
           .then((r) => {
@@ -49,7 +51,15 @@ export class PageThumbnailComponent implements OnDestroy {
             c.getContext('2d')?.drawImage(r.canvas, 0, 0);
             this.ready.set(true);
           })
-          .catch(() => undefined);
+          .catch((e: unknown) => {
+            // A cancelled render (e.g. the main view cleared the queue) is retried while the
+            // thumbnail is still on screen, so it never stays an empty placeholder.
+            if (!cancelled && e instanceof RenderCancelled && attempt < 5) retry = setTimeout(() => load(attempt + 1), 300 * (attempt + 1));
+          });
+      };
+      untracked(() => {
+        this.ready.set(false);
+        load(0);
       });
     });
   }
