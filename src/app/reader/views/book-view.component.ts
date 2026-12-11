@@ -197,10 +197,12 @@ export class BookViewComponent implements OnDestroy {
   private swipe: { pointerId: number; x: number; y: number } | null = null;
   /** Where the current touch began, to tell a tap from a drag. */
   private touchStart: { pointerId: number; x: number; y: number; target: EventTarget | null } | null = null;
-  private pan: { pointerId: number; x: number; y: number; left: number; top: number; vx: number; vy: number; t: number } | null = null;
+  private pan: { pointerId: number; x: number; y: number; left: number; top: number; vx: number; vy: number; t: number; over: number; overY: number } | null = null;
   /** Live pinch: the book is CSS-scaled while fingers move; the real zoom is applied on release. */
   private livePinch: { z0: number; m0: { x: number; y: number }; q: { x: number; y: number }; s: number; m: { x: number; y: number } } | null = null;
   private glide = 0;
+  /** Where a page flipped while zoomed in should open (fractions of the scroll range). */
+  private flipScroll: { x: number; y: number } | null = null;
   /** The running settle animation, so a stalled one (no animation frames) can be finished by hand. */
   private settling: { finish: () => void; deadline: number } | null = null;
   private pinch = new Map<number, { x: number; y: number }>();
@@ -423,8 +425,10 @@ export class BookViewComponent implements OnDestroy {
               const el = this.stage().nativeElement;
               const sx = view?.scroll.x ?? 0;
               const sy = view?.scroll.y ?? 0;
-              el.scrollLeft = sx * (el.scrollWidth - el.clientWidth);
-              el.scrollTop = this.scrollRestored ? 0 : sy * (el.scrollHeight - el.clientHeight);
+              const flip = this.flipScroll;
+              this.flipScroll = null;
+              el.scrollLeft = (flip ? flip.x : sx) * (el.scrollWidth - el.clientWidth);
+              el.scrollTop = flip ? flip.y * (el.scrollHeight - el.clientHeight) : this.scrollRestored ? 0 : sy * (el.scrollHeight - el.clientHeight);
               this.scrollRestored = true;
             },
             { injector: this.injector },
@@ -804,6 +808,8 @@ export class BookViewComponent implements OnDestroy {
           vx: 0,
           vy: 0,
           t: performance.now(),
+          over: 0,
+          overY: 0,
         };
         stage.setPointerCapture(e.pointerId);
         e.preventDefault();
@@ -867,8 +873,21 @@ export class BookViewComponent implements OnDestroy {
       const pan = this.pan;
       const prevL = el.scrollLeft;
       const prevT = el.scrollTop;
-      el.scrollLeft = pan.left - (e.clientX - pan.x);
-      el.scrollTop = pan.top - (e.clientY - pan.y);
+      const wantL = pan.left - (e.clientX - pan.x);
+      const wantT = pan.top - (e.clientY - pan.y);
+      el.scrollLeft = wantL;
+      el.scrollTop = wantT;
+      // Dragging on past the left/right edge: the page stretches after the finger, and letting
+      // go far enough turns it (zoomed pages can still be flipped).
+      const maxL = el.scrollWidth - el.clientWidth;
+      pan.over = wantL < 0 ? wantL : wantL > maxL ? wantL - maxL : 0;
+      const maxT = el.scrollHeight - el.clientHeight;
+      pan.overY = wantT < 0 ? wantT : wantT > maxT ? wantT - maxT : 0;
+      const book = this.bookEl()?.nativeElement;
+      if (book && e.pointerType !== 'mouse') {
+        book.style.transition = '';
+        book.style.transform = pan.over ? `translateX(${-Math.sign(pan.over) * Math.min(120, Math.abs(pan.over) * 0.45)}px)` : '';
+      }
       const now = performance.now();
       const dt = Math.max(1, now - pan.t);
       pan.vx = pan.vx * 0.5 + ((el.scrollLeft - prevL) / dt) * 0.5;
@@ -989,6 +1008,17 @@ export class BookViewComponent implements OnDestroy {
     if (this.pan && e.pointerId === this.pan.pointerId) {
       const pan = this.pan;
       this.pan = null;
+      const book = this.bookEl()?.nativeElement;
+      if (book && book.style.transform) {
+        book.style.transition = 'transform 180ms ease-out';
+        book.style.transform = '';
+        setTimeout(() => (book.style.transition = ''), 200);
+      }
+      const dir: TurnDirection | null = Math.abs(pan.over) > 90 && Math.abs(pan.over) > Math.abs(pan.overY) ? (pan.over > 0 ? 'next' : 'prev') : null;
+      if (dir && this.canTurn(dir)) {
+        this.zoomedTurn(dir);
+        return;
+      }
       if (e.pointerType === 'touch' && performance.now() - pan.t < 80) this.startGlide(pan.vx, pan.vy);
       return;
     }
@@ -1108,6 +1138,15 @@ export class BookViewComponent implements OnDestroy {
       },
       { injector: this.injector },
     );
+  }
+
+  /** Turn while zoomed in: a plain turn, then start the new page where reading continues. */
+  private zoomedTurn(dir: TurnDirection): void {
+    cancelAnimationFrame(this.glide);
+    // Forward: start at the top-left of the new page. Back: at its end, where you left it.
+    this.flipScroll = dir === 'next' ? { x: 0, y: 0 } : { x: 1, y: 1 };
+    if (dir === 'next') this.ctrl.next();
+    else this.ctrl.prev();
   }
 
   /** Touch pan keeps moving briefly after the finger lifts, slowing down. */
