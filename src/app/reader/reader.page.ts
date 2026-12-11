@@ -84,6 +84,7 @@ const PAGE_THEMES: readonly PageTheme[] = ['normal', 'sepia', 'dark'];
     class: 'reader-root block h-dvh overflow-hidden bg-bg',
     '[class.focus-mode]': 'chrome.focusMode()',
     '(pointermove)': 'onPointerMove($event)',
+    '(pointerdown)': 'onPointerDown($event)',
     '(keydown)': 'chrome.poke()',
   },
   template: `
@@ -97,9 +98,11 @@ const PAGE_THEMES: readonly PageTheme[] = ['normal', 'sepia', 'dark'];
       <header
         class="reader-chrome top z-30 shrink-0 border-b border-line bg-surface/90 backdrop-blur-md"
         [class.chrome-hidden]="chromeHidden()"
-        (pointerenter)="chrome.hold()"
-        (pointerleave)="chrome.poke()"
-        (focusin)="chrome.hold()"
+        (pointerenter)="chromePointer($event, true)"
+        (pointerleave)="chromePointer($event, false)"
+        (pointerdown)="chrome.poke()"
+        (focusin)="chromeFocus($event)"
+        (focusout)="chrome.poke()"
       >
         <fo-reader-toolbar />
       </header>
@@ -212,9 +215,11 @@ const PAGE_THEMES: readonly PageTheme[] = ['normal', 'sepia', 'dark'];
         <footer
           class="reader-chrome bottom z-30 shrink-0 border-t border-line bg-surface/90 backdrop-blur-md"
           [class.chrome-hidden]="chromeHidden()"
-          (pointerenter)="chrome.hold()"
-          (pointerleave)="chrome.poke()"
-          (focusin)="chrome.hold()"
+          (pointerenter)="chromePointer($event, true)"
+          (pointerleave)="chromePointer($event, false)"
+          (pointerdown)="chrome.poke()"
+          (focusin)="chromeFocus($event)"
+          (focusout)="chrome.poke()"
         >
           <fo-reader-footer />
         </footer>
@@ -272,6 +277,7 @@ export class ReaderPage implements OnDestroy {
   protected readonly scanDismissed = signal(false);
   protected readonly status = computed(() => (this.ctrl.bookId() && !this.ctrl.book() ? 'notfound' : this.session.status()));
   protected readonly railVisible = computed(() => this.chrome.toolsOpen() || this.store.annotations.tool().active !== 'select');
+  private lastPointerDown = 0;
   protected readonly chromeHidden = computed(() => this.chrome.focusMode() && !this.chrome.chromeVisible());
 
   private openedId = '';
@@ -369,6 +375,37 @@ export class ReaderPage implements OnDestroy {
       this.afterOpen(null);
     } finally {
       this.unlocking.set(false);
+    }
+  }
+
+  /** Mouse over a toolbar keeps it up; touch has no hover, so it only restarts the timer. */
+  protected chromePointer(e: PointerEvent, entering: boolean): void {
+    if (e.pointerType !== 'mouse') return;
+    if (entering) this.chrome.hold();
+    else this.chrome.poke();
+  }
+
+  /** Keyboard focus in a toolbar keeps it up; focus from a tap does not pin it. */
+  protected chromeFocus(e: FocusEvent): void {
+    const fromPointer = performance.now() - this.lastPointerDown < 800;
+    if (!fromPointer && e.target instanceof Element && e.target.matches(':focus-visible')) this.chrome.hold();
+    else this.chrome.poke();
+  }
+
+  /** Touch has no hover: a touch near the top or bottom edge brings hidden toolbars back. */
+  protected onPointerDown(e: PointerEvent): void {
+    this.lastPointerDown = performance.now();
+    if (!this.chrome.focusMode() || e.pointerType === 'mouse' || this.chrome.chromeVisible()) return;
+    if (e.clientY < 56 || e.clientY > window.innerHeight - 56) {
+      this.chrome.poke();
+      // This touch only reveals the toolbars: don't let it also press whatever just slid under it.
+      e.preventDefault();
+      const swallow = (c: MouseEvent): void => {
+        c.preventDefault();
+        c.stopPropagation();
+      };
+      document.addEventListener('click', swallow, { capture: true, once: true });
+      setTimeout(() => document.removeEventListener('click', swallow, { capture: true }), 600);
     }
   }
 

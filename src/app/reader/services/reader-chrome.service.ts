@@ -26,6 +26,7 @@ export class ReaderChrome implements OnDestroy {
   readonly searchFocusPending = signal(false);
 
   private hideTimer: ReturnType<typeof setTimeout> | null = null;
+  private shownAt = 0;
   private readonly onFullscreen = (): void => this.fullscreen.set(!!this.doc.fullscreenElement);
 
   constructor() {
@@ -92,9 +93,37 @@ export class ReaderChrome implements OnDestroy {
   /** Show the chrome briefly (pointer moved near it, a key was pressed…). */
   poke(): void {
     if (!this.focusMode()) return;
+    if (!this.chromeVisible()) this.shownAt = performance.now();
     this.chromeVisible.set(true);
     if (this.hideTimer) clearTimeout(this.hideTimer);
-    this.hideTimer = setTimeout(() => this.chromeVisible.set(false), AUTO_HIDE_MS);
+    this.hideTimer = setTimeout(() => {
+      // Not while one of the toolbars' menus or popovers is open: wait until it closes.
+      if (this.doc.querySelector('.reader-chrome :popover-open, .reader-chrome [aria-expanded="true"]')) this.poke();
+      else this.chromeVisible.set(false);
+    }, AUTO_HIDE_MS);
+  }
+
+  /**
+   * Touch: a tap beside the page hides the toolbars (entering focus mode, where they float over
+   * the page) or brings them back for a few seconds, like moving the mouse to an edge.
+   */
+  tapToggle(): void {
+    if (!this.focusMode()) {
+      this.setFocusMode(true);
+      this.hideNow();
+    } else if (this.chromeVisible()) {
+      // The same touch may already have brought them back (an edge touch): keep them up.
+      if (performance.now() - this.shownAt < 500) return;
+      this.hideNow();
+    } else {
+      this.poke();
+    }
+  }
+
+  private hideNow(): void {
+    if (this.hideTimer) clearTimeout(this.hideTimer);
+    this.hideTimer = null;
+    this.chromeVisible.set(false);
   }
 
   /** Keep the chrome up while the pointer or focus is inside it. */

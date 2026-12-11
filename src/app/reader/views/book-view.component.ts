@@ -29,6 +29,7 @@ import { ReaderSession } from '../reader-session';
 import { ReaderAppearance } from '../services/reader-appearance.service';
 import { nextPage, prevPage, spreadPages } from '../util/spreads';
 import { PageViewComponent, pagePixelWidth } from './page-view.component';
+import { ReaderChrome } from '../services/reader-chrome.service';
 import { PageAnnotationsComponent } from '../../annotations/components/page-annotations.component';
 import { AnnotationService } from '../../annotations/annotation.service';
 import { annotationPainter } from '../../annotations/paint';
@@ -83,7 +84,7 @@ const BASE_DURATION = { high: 820, balanced: 700, low: 560 } as const;
       [class.overflow-auto]="!layout().fits"
       [class.overflow-hidden]="layout().fits"
       [style.cursor]="cursor()"
-      [style.touch-action]="layout().fits ? 'pinch-zoom' : 'auto'"
+      style="touch-action: none"
       tabindex="-1"
       (pointerdown)="onPointerDown($event)"
       (pointermove)="onPointerMove($event)"
@@ -158,6 +159,7 @@ const BASE_DURATION = { high: 820, balanced: 700, low: 560 } as const;
 })
 export class BookViewComponent implements OnDestroy {
   private readonly ctrl = inject(ReaderController);
+  private readonly chrome = inject(ReaderChrome);
   private readonly session = inject(ReaderSession);
   private readonly appearance = inject(ReaderAppearance);
   private readonly settings = inject(SettingsStore);
@@ -193,7 +195,14 @@ export class BookViewComponent implements OnDestroy {
     fromClickZone: boolean;
   } | null = null;
   private swipe: { pointerId: number; x: number; y: number } | null = null;
-  private pan: { pointerId: number; x: number; y: number; left: number; top: number } | null = null;
+  /** Where the current touch began, to tell a tap from a drag. */
+  private touchStart: { pointerId: number; x: number; y: number; target: EventTarget | null } | null = null;
+  private pan: { pointerId: number; x: number; y: number; left: number; top: number; vx: number; vy: number; t: number } | null = null;
+  /** Live pinch: the book is CSS-scaled while fingers move; the real zoom is applied on release. */
+  private livePinch: { z0: number; m0: { x: number; y: number }; q: { x: number; y: number }; s: number; m: { x: number; y: number } } | null = null;
+  private glide = 0;
+  /** The running settle animation, so a stalled one (no animation frames) can be finished by hand. */
+  private settling: { finish: () => void; deadline: number } | null = null;
   private pinch = new Map<number, { x: number; y: number }>();
   private pinchStart: { dist: number; zoom: number } | null = null;
   private wheelAccum = 0;
@@ -315,7 +324,17 @@ export class BookViewComponent implements OnDestroy {
       this.ctrl.mode() === 'book',
   );
 
+  /** Lifts and cancels that happen outside the stage still end what they started there. */
+  private readonly onWindowUp = (e: PointerEvent): void => {
+    const stage = this.stage().nativeElement;
+    if (e.target instanceof Node && stage.contains(e.target)) return; // the stage handles its own
+    if (e.type === 'pointercancel') this.onPointerCancel(e);
+    else this.onPointerUp(e);
+  };
+
   constructor() {
+    window.addEventListener('pointerup', this.onWindowUp);
+    window.addEventListener('pointercancel', this.onWindowUp);
     afterNextRender(() => {
       const stage = this.stage().nativeElement;
       this.resizeObserver = new ResizeObserver(([entry]) => {
@@ -418,6 +437,9 @@ export class BookViewComponent implements OnDestroy {
   private readonly cleanup: (() => void)[] = [];
 
   ngOnDestroy(): void {
+    window.removeEventListener('pointerup', this.onWindowUp);
+    window.removeEventListener('pointercancel', this.onWindowUp);
+    cancelAnimationFrame(this.glide);
     cancelAnimationFrame(this.raf);
     this.resizeObserver?.disconnect();
     this.renderer?.dispose();
@@ -638,6 +660,7 @@ export class BookViewComponent implements OnDestroy {
 
   /** Remove the WebGL layer once the DOM shows the same thing again. */
   private end(): void {
+    this.settling = null;
     cancelAnimationFrame(this.raf);
     this.raf = 0;
     this.turn = null;
@@ -677,19 +700,17 @@ export class BookViewComponent implements OnDestroy {
       ? t.spec.pageH * 0.14 * (t.spec.grab.y > t.spec.pageH / 2 ? 1 : -1) * Math.min(1, remaining)
       : 0;
     if (complete) this.playSound(duration);
-    t.animateTo(to, {
-      duration,
-      lift,
-      ease: opts.arc ? easeInOut : easeOut,
-      onDone: () => {
-        if (this.turn !== t) return;
-        if (complete) {
-          this.curlCommitted = true;
-          this.ctrl.goTo(t.spec.targetPage);
-        }
-        this.end();
-      },
-    });
+    const finish = (): void => {
+      if (this.turn !== t) return;
+      this.settling = null;
+      if (complete) {
+        this.curlCommitted = true;
+        this.ctrl.goTo(t.spec.targetPage);
+      }
+      this.end();
+    };
+    this.settling = { finish, deadline: performance.now() + duration + 600 };
+    t.animateTo(to, { duration, lift, ease: opts.arc ? easeInOut : easeOut, onDone: finish });
     this.kick();
   }
 
@@ -745,31 +766,44 @@ export class BookViewComponent implements OnDestroy {
 
   protected onPointerDown(e: PointerEvent): void {
     if (e.pointerType === 'touch') {
+      // The first finger of a new gesture: forget fingers whose lift we never saw
+      // (lifted outside the stage), or every later touch would look like a pinch.
+      if (e.isPrimary && this.pinch.size) {
+        if (this.livePinch) this.endPinch();
+        this.pinch.clear();
+        this.pinchStart = null;
+      }
       this.pinch.set(e.pointerId, { x: e.clientX, y: e.clientY });
+      this.touchStart = e.isPrimary ? { pointerId: e.pointerId, x: e.clientX, y: e.clientY, target: e.target } : null;
       if (this.pinch.size === 2) {
+        this.touchStart = null;
         this.startPinch();
         this.cancelInteraction();
         return;
       }
     }
+    // A turn animation that should long have ended (frames were throttled or lost): land it now
+    // rather than ignoring input forever.
+    if (this.settling && performance.now() > this.settling.deadline) this.settling.finish();
     if (e.button !== 0 || (this.turn && this.turn.phase === 'auto')) return;
     const p = this.stagePoint(e);
     const stage = this.stage().nativeElement;
 
     if (!this.layout().fits) {
-      // Zoomed in: drag empty paper to pan (text stays selectable).
-      if (
-        e.pointerType === 'mouse' &&
-        !(
-          e.target instanceof HTMLElement && e.target.closest('.textLayer span, .annot-interactive')
-        )
-      ) {
+      // Zoomed in: drag to pan. Mouse drags on text select it instead; a finger always pans
+      // (long-press still selects text).
+      const onText = e.target instanceof HTMLElement && !!e.target.closest('.textLayer span, .annot-interactive');
+      if ((e.pointerType === 'mouse' && !onText) || e.pointerType === 'touch') {
+        cancelAnimationFrame(this.glide);
         this.pan = {
           pointerId: e.pointerId,
           x: e.clientX,
           y: e.clientY,
           left: stage.scrollLeft,
           top: stage.scrollTop,
+          vx: 0,
+          vy: 0,
+          t: performance.now(),
         };
         stage.setPointerCapture(e.pointerId);
         e.preventDefault();
@@ -784,7 +818,14 @@ export class BookViewComponent implements OnDestroy {
         if (turn) this.end();
         turn = this.begin(hit.direction, hit.grabY);
       }
-      if (!turn) return;
+      if (!turn) {
+        // No curl: a finger can still swipe (it falls back to a plain turn); a click turns.
+        if (e.pointerType === 'mouse') {
+          if (hit.direction === 'next') this.ctrl.next();
+          else this.ctrl.prev();
+        } else this.swipe = { pointerId: e.pointerId, x: p.x, y: p.y };
+        return;
+      }
       e.preventDefault();
       stage.setPointerCapture(e.pointerId);
       this.startDrag(turn, e, p, false);
@@ -823,8 +864,16 @@ export class BookViewComponent implements OnDestroy {
     const p = this.stagePoint(e);
     if (this.pan && e.pointerId === this.pan.pointerId) {
       const el = this.stage().nativeElement;
-      el.scrollLeft = this.pan.left - (e.clientX - this.pan.x);
-      el.scrollTop = this.pan.top - (e.clientY - this.pan.y);
+      const pan = this.pan;
+      const prevL = el.scrollLeft;
+      const prevT = el.scrollTop;
+      el.scrollLeft = pan.left - (e.clientX - pan.x);
+      el.scrollTop = pan.top - (e.clientY - pan.y);
+      const now = performance.now();
+      const dt = Math.max(1, now - pan.t);
+      pan.vx = pan.vx * 0.5 + ((el.scrollLeft - prevL) / dt) * 0.5;
+      pan.vy = pan.vy * 0.5 + ((el.scrollTop - prevT) / dt) * 0.5;
+      pan.t = now;
       return;
     }
     const drag = this.drag;
@@ -855,7 +904,12 @@ export class BookViewComponent implements OnDestroy {
         if (!this.canTurn(direction)) return;
         const l = this.layout();
         const turn = this.begin(direction, startPoint.y - l.bookY);
-        if (!turn) return;
+        if (!turn) {
+          // No curl available (WebGL off, not ready or lost): still turn the page.
+          if (direction === 'next') this.ctrl.next();
+          else this.ctrl.prev();
+          return;
+        }
         this.stage().nativeElement.setPointerCapture(e.pointerId);
         this.startDrag(turn, e, startPoint, true);
         this.onPointerMove(e);
@@ -924,10 +978,18 @@ export class BookViewComponent implements OnDestroy {
   }
 
   protected onPointerUp(e: PointerEvent): void {
+    this.checkMarginTap(e);
+    const wasPinching = this.pinch.size >= 2 && this.pinch.has(e.pointerId);
     this.pinch.delete(e.pointerId);
+    if (wasPinching) {
+      this.endPinch();
+      return;
+    }
     if (this.pinch.size < 2) this.pinchStart = null;
     if (this.pan && e.pointerId === this.pan.pointerId) {
+      const pan = this.pan;
       this.pan = null;
+      if (e.pointerType === 'touch' && performance.now() - pan.t < 80) this.startGlide(pan.vx, pan.vy);
       return;
     }
     this.swipe = null;
@@ -946,8 +1008,24 @@ export class BookViewComponent implements OnDestroy {
     this.settle(complete);
   }
 
+  /** A finger tap on the desk beside the page (not on it) shows or hides the toolbars. */
+  private checkMarginTap(e: PointerEvent): void {
+    const start = this.touchStart;
+    if (!start || start.pointerId !== e.pointerId) return;
+    this.touchStart = null;
+    if (Math.hypot(e.clientX - start.x, e.clientY - start.y) > 10 || this.drag || this.turn) return;
+    const book = this.bookEl()?.nativeElement;
+    const target = start.target;
+    if (!book || !(target instanceof Node) || book.contains(target)) return;
+    if (!this.stage().nativeElement.contains(target)) return;
+    this.chrome.tapToggle();
+  }
+
   protected onPointerCancel(e: PointerEvent): void {
+    this.touchStart = null;
+    const wasPinching = this.pinch.size >= 2 && this.pinch.has(e.pointerId);
     this.pinch.delete(e.pointerId);
+    if (wasPinching) this.endPinch();
     this.pinchStart = null;
     this.pan = null;
     this.swipe = null;
@@ -977,15 +1055,76 @@ export class BookViewComponent implements OnDestroy {
   private startPinch(): void {
     const [a, b] = [...this.pinch.values()];
     if (!a || !b) return;
-    this.pinchStart = { dist: Math.hypot(a.x - b.x, a.y - b.y), zoom: this.ctrl.zoomPercent() };
+    cancelAnimationFrame(this.glide);
+    this.pan = null;
+    const z0 = this.ctrl.zoomPercent();
+    this.pinchStart = { dist: Math.hypot(a.x - b.x, a.y - b.y), zoom: z0 };
+    const m0 = { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 };
+    const book = this.bookEl()?.nativeElement;
+    if (!book) return;
+    const r = book.getBoundingClientRect();
+    const q = { x: m0.x - r.left, y: m0.y - r.top };
+    book.style.transformOrigin = `${q.x}px ${q.y}px`;
+    book.style.willChange = 'transform';
+    this.livePinch = { z0, m0, q, s: 1, m: m0 };
   }
 
+  /** Follows the fingers at frame rate with a CSS transform; no re-layout or re-render until release. */
   private updatePinch(): void {
     const [a, b] = [...this.pinch.values()];
     const start = this.pinchStart;
-    if (!a || !b || !start || start.dist < 10) return;
+    const live = this.livePinch;
+    if (!a || !b || !start || !live || start.dist < 10) return;
     const ratio = Math.hypot(a.x - b.x, a.y - b.y) / start.dist;
-    this.ctrl.setZoom('custom', Math.min(8, Math.max(0.25, start.zoom * ratio)));
+    const zoom = Math.min(8, Math.max(0.25, start.zoom * ratio));
+    live.s = zoom / live.z0;
+    live.m = { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 };
+    const tx = live.m.x - live.m0.x;
+    const ty = live.m.y - live.m0.y;
+    const book = this.bookEl()?.nativeElement;
+    if (book) book.style.transform = `translate(${tx}px, ${ty}px) scale(${live.s})`;
+  }
+
+  /** Applies the pinched zoom and keeps the point between the fingers where it is. */
+  private endPinch(): void {
+    const live = this.livePinch;
+    this.livePinch = null;
+    this.pinchStart = null;
+    const book = this.bookEl()?.nativeElement;
+    if (!live || !book) return;
+    if (Math.abs(live.s - 1) < 0.01) {
+      book.style.transform = book.style.transformOrigin = book.style.willChange = '';
+      return;
+    }
+    this.ctrl.setZoom('custom', live.z0 * live.s);
+    // Keep the scaled preview until the new layout is on screen, then anchor and drop it.
+    afterNextRender(
+      () => {
+        book.style.transform = book.style.transformOrigin = book.style.willChange = '';
+        const r = book.getBoundingClientRect();
+        const stage = this.stage().nativeElement;
+        stage.scrollLeft += r.left + live.q.x * live.s - live.m.x;
+        stage.scrollTop += r.top + live.q.y * live.s - live.m.y;
+      },
+      { injector: this.injector },
+    );
+  }
+
+  /** Touch pan keeps moving briefly after the finger lifts, slowing down. */
+  private startGlide(vx: number, vy: number): void {
+    const stage = this.stage().nativeElement;
+    let last = performance.now();
+    const step = (now: number): void => {
+      const dt = now - last;
+      last = now;
+      stage.scrollLeft += vx * dt;
+      stage.scrollTop += vy * dt;
+      const decay = Math.pow(0.995, dt);
+      vx *= decay;
+      vy *= decay;
+      if (Math.hypot(vx, vy) > 0.02) this.glide = requestAnimationFrame(step);
+    };
+    if (Math.hypot(vx, vy) > 0.1) this.glide = requestAnimationFrame(step);
   }
 
   protected onWheel(e: WheelEvent): void {

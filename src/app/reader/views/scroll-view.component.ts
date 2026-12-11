@@ -14,6 +14,7 @@ import {
 } from '@angular/core';
 import { PageAnnotationsComponent } from '../../annotations/components/page-annotations.component';
 import { PT_TO_CSS, ReaderController } from '../reader-controller';
+import { ReaderChrome } from '../services/reader-chrome.service';
 import { ReaderSession } from '../reader-session';
 import { PageViewComponent } from './page-view.component';
 
@@ -34,15 +35,14 @@ const GAP = 16;
     <div
       #stage
       class="absolute inset-0 overflow-auto overscroll-contain"
-      tabindex="-1"
+            tabindex="-1"
       (scroll)="onScroll()"
       (wheel)="onWheel($event)"
       (pointerdown)="onPointerDown($event)"
-      (pointermove)="onPointerMove($event)"
       (pointerup)="onPointerUp($event)"
-      (pointercancel)="onPointerUp($event)"
+      (pointercancel)="tap = null"
     >
-      <div class="relative" [style.height.px]="geometry().total" [style.width.px]="geometry().contentW">
+      <div #content class="relative" [style.height.px]="geometry().total" [style.width.px]="geometry().contentW">
         @for (p of mounted(); track p.page) {
           <fo-page-view
             class="absolute shadow-[0_1px_3px_rgb(var(--shadow-rgb)/0.12),0_8px_24px_-12px_rgb(var(--shadow-rgb)/0.35)]"
@@ -72,8 +72,19 @@ export class ScrollViewComponent implements OnDestroy {
   private restored = false;
   private programmatic = false;
   private raf = 0;
-  private pinch = new Map<number, { x: number; y: number }>();
-  private pinchStart: { dist: number; zoom: number } | null = null;
+  private readonly content = viewChild.required<ElementRef<HTMLDivElement>>('content');
+  private readonly chrome = inject(ReaderChrome);
+  /**
+   * Two-finger pinch, read from touch events so the browser can be told not to zoom the whole
+   * page. The pages are CSS-scaled while the fingers move; the zoom is applied on release.
+   */
+  private pinch: { dist: number; z0: number; q: { x: number; y: number }; m0: { x: number; y: number }; m: { x: number; y: number }; s: number } | null = null;
+  /** Content point (in old layout px) to keep under the fingers after a pinch re-layout. */
+  private pinchAnchor: { q: { x: number; y: number }; m: { x: number; y: number }; s: number } | null = null;
+  protected tap: { pointerId: number; x: number; y: number; target: EventTarget | null } | null = null;
+  private readonly onTouchStart = (e: TouchEvent): void => this.touchStart(e);
+  private readonly onTouchMove = (e: TouchEvent): void => this.touchMove(e);
+  private readonly onTouchEnd = (e: TouchEvent): void => this.touchEnd(e);
 
   protected readonly geometry = computed(() => {
     const sizes = this.session.sizes();
@@ -136,6 +147,10 @@ export class ScrollViewComponent implements OnDestroy {
         this.size.set({ w: Math.floor(entry.contentRect.width), h: Math.floor(entry.contentRect.height) });
       });
       this.resizeObserver.observe(el);
+      el.addEventListener('touchstart', this.onTouchStart, { passive: false });
+      el.addEventListener('touchmove', this.onTouchMove, { passive: false });
+      el.addEventListener('touchend', this.onTouchEnd);
+      el.addEventListener('touchcancel', this.onTouchEnd);
     });
 
     effect(() => this.ctrl.effectiveScale.set(this.geometry().k));
@@ -165,7 +180,11 @@ export class ScrollViewComponent implements OnDestroy {
     effect(() => {
       const k = this.geometry().k;
       untracked(() => {
-        if (lastK && Math.abs(k - lastK) > 1e-6 && this.restored) {
+        const anchor = this.pinchAnchor;
+        this.pinchAnchor = null;
+        if (anchor && lastK && this.restored) {
+          this.anchorAfterPinch(anchor, lastK, k);
+        } else if (lastK && Math.abs(k - lastK) > 1e-6 && this.restored) {
           const view = this.ctrl.view();
           this.scrollToPage(this.ctrl.page(), view?.scroll.y ?? 0, false);
         }
@@ -175,6 +194,11 @@ export class ScrollViewComponent implements OnDestroy {
   }
 
   ngOnDestroy(): void {
+    const el = this.stage().nativeElement;
+    el.removeEventListener('touchstart', this.onTouchStart);
+    el.removeEventListener('touchmove', this.onTouchMove);
+    el.removeEventListener('touchend', this.onTouchEnd);
+    el.removeEventListener('touchcancel', this.onTouchEnd);
     this.resizeObserver?.disconnect();
     cancelAnimationFrame(this.raf);
     this.ctrl.scrollVisible.set([]);
@@ -233,26 +257,110 @@ export class ScrollViewComponent implements OnDestroy {
     this.ctrl.zoomBy(Math.exp(-e.deltaY * (e.deltaMode === 1 ? 0.05 : 0.0022)));
   }
 
-  protected onPointerDown(e: PointerEvent): void {
-    if (e.pointerType !== 'touch') return;
-    this.pinch.set(e.pointerId, { x: e.clientX, y: e.clientY });
-    if (this.pinch.size === 2) {
-      const [a, b] = [...this.pinch.values()];
-      if (a && b) this.pinchStart = { dist: Math.hypot(a.x - b.x, a.y - b.y), zoom: this.ctrl.zoomPercent() };
+  // ─── touch: pinch to zoom, tap beside the pages for the toolbars ─────────
+
+  private touchStart(e: TouchEvent): void {
+    if (e.touches.length !== 2) {
+      if (this.pinch && e.touches.length < 2) this.endPinch();
+      return;
     }
+    e.preventDefault();
+    const [a, b] = [e.touches[0], e.touches[1]];
+    if (!a || !b) return;
+    this.tap = null;
+    const m0 = { x: (a.clientX + b.clientX) / 2, y: (a.clientY + b.clientY) / 2 };
+    const content = this.content().nativeElement;
+    const r = content.getBoundingClientRect();
+    const q = { x: m0.x - r.left, y: m0.y - r.top };
+    content.style.transformOrigin = `${q.x}px ${q.y}px`;
+    content.style.willChange = 'transform';
+    this.pinch = { dist: Math.max(1, Math.hypot(a.clientX - b.clientX, a.clientY - b.clientY)), z0: this.ctrl.zoomPercent(), q, m0, m: m0, s: 1 };
   }
 
-  protected onPointerMove(e: PointerEvent): void {
-    if (!this.pinch.has(e.pointerId)) return;
-    this.pinch.set(e.pointerId, { x: e.clientX, y: e.clientY });
-    const start = this.pinchStart;
-    const [a, b] = [...this.pinch.values()];
-    if (!start || !a || !b || start.dist < 10) return;
-    this.ctrl.setZoom('custom', Math.min(8, Math.max(0.25, start.zoom * (Math.hypot(a.x - b.x, a.y - b.y) / start.dist))));
+  private touchMove(e: TouchEvent): void {
+    const p = this.pinch;
+    if (!p) return;
+    e.preventDefault();
+    const [a, b] = [e.touches[0], e.touches[1]];
+    if (!a || !b) return;
+    const zoom = Math.min(8, Math.max(0.25, p.z0 * (Math.hypot(a.clientX - b.clientX, a.clientY - b.clientY) / p.dist)));
+    p.s = zoom / p.z0;
+    p.m = { x: (a.clientX + b.clientX) / 2, y: (a.clientY + b.clientY) / 2 };
+    this.content().nativeElement.style.transform = `translate(${p.m.x - p.m0.x}px, ${p.m.y - p.m0.y}px) scale(${p.s})`;
   }
 
+  private touchEnd(e: TouchEvent): void {
+    if (this.pinch && e.touches.length < 2) this.endPinch();
+  }
+
+  private endPinch(): void {
+    const p = this.pinch;
+    this.pinch = null;
+    if (!p) return;
+    const content = this.content().nativeElement;
+    if (Math.abs(p.s - 1) < 0.01) {
+      content.style.transform = content.style.transformOrigin = content.style.willChange = '';
+      return;
+    }
+    const stage = this.stage().nativeElement.getBoundingClientRect();
+    this.pinchAnchor = { q: p.q, m: { x: p.m.x - stage.left, y: p.m.y - stage.top }, s: p.s };
+    this.ctrl.setZoom('custom', p.z0 * p.s);
+  }
+
+  /** After the pinched zoom is laid out: drop the preview and keep the pinched point under the fingers. */
+  private anchorAfterPinch(a: { q: { x: number; y: number }; m: { x: number; y: number }; s: number }, oldK: number, newK: number): void {
+    // Old content geometry, before the new zoom: find which page the point was on.
+    const g0 = this.geometryFor(oldK);
+    let i = 0;
+    while (i + 1 < g0.tops.length && (g0.tops[i + 1] ?? 0) <= a.q.y) i++;
+    const s = this.session.sizeOf(i + 1);
+    const frac = (a.q.y - (g0.tops[i] ?? 0)) / Math.max(1, s.height * oldK);
+    const xFromCenter = (a.q.x - g0.contentW / 2) / oldK;
+    afterNextRender(
+      () => {
+        const content = this.content().nativeElement;
+        content.style.transform = content.style.transformOrigin = content.style.willChange = '';
+        const g = this.geometry();
+        const el = this.stage().nativeElement;
+        const y = (g.tops[i] ?? 0) + frac * s.height * newK;
+        const x = g.contentW / 2 + xFromCenter * newK;
+        this.programmatic = true;
+        el.scrollTo({ left: x - a.m.x, top: y - a.m.y, behavior: 'instant' });
+        this.scrollTop.set(el.scrollTop);
+        setTimeout(() => (this.programmatic = false), 50);
+        this.onScroll();
+      },
+      { injector: this.injector },
+    );
+  }
+
+  /** The page tops and width the layout would have at scale k (the current sizes and stage). */
+  private geometryFor(k: number): { tops: number[]; contentW: number } {
+    const sizes = this.session.sizes();
+    const { w } = this.size();
+    const pad = w < 640 ? 8 : 32;
+    const tops: number[] = [];
+    let y = pad;
+    let widest = 0;
+    for (const sz of sizes) {
+      tops.push(y);
+      y += Math.floor(sz.height * k) + GAP;
+      widest = Math.max(widest, Math.floor(sz.width * k));
+    }
+    return { tops, contentW: Math.max(w, widest + 2 * pad) };
+  }
+
+  protected onPointerDown(e: PointerEvent): void {
+    this.tap = e.pointerType === 'touch' && e.isPrimary ? { pointerId: e.pointerId, x: e.clientX, y: e.clientY, target: e.target } : null;
+  }
+
+  /** A finger tap on the desk beside the pages (not on a page) shows or hides the toolbars. */
   protected onPointerUp(e: PointerEvent): void {
-    this.pinch.delete(e.pointerId);
-    if (this.pinch.size < 2) this.pinchStart = null;
+    const t = this.tap;
+    this.tap = null;
+    if (!t || t.pointerId !== e.pointerId || this.pinch) return;
+    if (Math.hypot(e.clientX - t.x, e.clientY - t.y) > 10) return;
+    if (t.target instanceof Element && t.target.closest('fo-page-view')) return;
+    this.chrome.tapToggle();
   }
 }
