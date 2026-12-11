@@ -1053,3 +1053,50 @@ html.theme-transition *::after {
   /* accent-hover: darker in light themes, lighter in dark, so 4.5:1 on the sidebar too */
   color: var(--accent-hover);
 }
+
+/* ─── Touch (tablets, phones) ──────────────────────────────────────────── */
+@media (hover: none) {
+  /* Controls that appear on hover are always visible: there is no hover. */
+  .group-hover\:opacity-100 {
+    opacity: 1;
+  }
+}
+@media (pointer: coarse) {
+  /* Comfortable tap targets (≥ 40px) without changing the desktop layout. */
+  .icon-btn {
+    min-width: 2.5rem;
+    min-height: 2.5rem;
+  }
+  .chip {
+    min-height: 2.25rem;
+    padding-inline: 0.875rem;
+  }
+  .swatch {
+    width: 2rem;
+    height: 2rem;
+  }
+  .nav-item {
+    min-height: 2.75rem;
+  }
+  .btn-primary,
+  .btn-secondary,
+  .btn-ghost,
+  .btn-danger {
+    min-height: 2.5rem;
+  }
+  input.field,
+  select.field {
+    min-height: 2.5rem;
+  }
+  /* 16px text stops iPadOS/iOS from zooming the page when a field is focused.
+     Text boxes drawn on PDF pages keep their page-scaled size. */
+  input:not([type='checkbox'], [type='radio'], [type='range'], [type='color'], [type='file']):not(fo-page-annotations *),
+  textarea:not(fo-page-annotations *),
+  select {
+    font-size: 1rem;
+  }
+  /* No tap flash; buttons react with their own pressed state. */
+  * {
+    -webkit-tap-highlight-color: transparent;
+  }
+}

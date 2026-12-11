@@ -184,7 +184,13 @@ export class SelectionToolbarComponent {
     const w = 420;
     const x = Math.max(8, Math.min(window.innerWidth - w - 8, r.left + r.width / 2 - w / 2));
     const above = r.top - 52;
-    const y = above > 64 ? above : Math.min(window.innerHeight - 60, r.bottom + 10);
+    // On touch screens the system copy/paste menu sits above the selection: go below it,
+    // past the selection handles, unless there is no room there.
+    const touch = matchMedia('(pointer: coarse)').matches;
+    const below = r.bottom + (touch ? 34 : 10);
+    const y = touch
+      ? below < window.innerHeight - 60 ? below : Math.max(64, above)
+      : above > 64 ? above : Math.min(window.innerHeight - 60, below);
     this.pos.set({ x, y });
   }
 

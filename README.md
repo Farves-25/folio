@@ -24,6 +24,12 @@ npm run build      # production build in dist/folio
 | 4 | Notes (Markdown + KaTeX, quotes linked to pages), highlights dashboard, SM-2 flashcards, Pomodoro, goals/streaks/stats, dictionary + vocabulary, optional AI | Done |
 | 5 | Backup/restore (.zip) with reminder, accessibility (WCAG 2.1 AA, axe-clean in all themes) and performance passes | Done |
 
+## Tablets
+
+Folio works with touch: swipe or drag a page corner to turn pages, pinch to zoom, long-press text to
+highlight it. On touch screens buttons get larger tap targets, hover-only controls stay visible, and in
+portrait the zoom, timer, focus and full-screen controls move into the reader's More (⋯) menu.
+
 ## Keyboard
 
 Press `?` for every shortcut, or `Ctrl/Cmd+K` for the command palette.

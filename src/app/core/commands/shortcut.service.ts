@@ -81,7 +81,9 @@ export class ShortcutService {
     const pending = this.pending && now - this.pending.at < SEQUENCE_TIMEOUT_MS ? this.pending.chord : null;
     this.pending = null;
 
-    const candidates = this.commands.available();
+    // Later registrations win: a page's own commands (e.g. the reader's Shift+N, Ctrl+B, /)
+    // override app-wide ones bound to the same keys.
+    const candidates = [...this.commands.available()].reverse();
     let startsSequence = false;
     for (const cmd of candidates) {
       if (editable && !cmd.allowInInputs) continue;

@@ -55,7 +55,7 @@ interface UndoStep {
         <div class="mt-8 flex w-full max-w-xl justify-center gap-2">
           @if (!revealed()) {
             <button type="button" class="btn-primary h-12 w-full max-w-xs text-base" (click)="revealed.set(true)" autofocus>
-              Show answer <span class="kbd ml-1 border-white/30 bg-transparent text-accent-ink/80">Space</span>
+              Show answer <span class="kbd ml-1 border-white/40 bg-transparent text-accent-ink">Space</span>
             </button>
           } @else {
             @for (b of grades; track b.grade) {

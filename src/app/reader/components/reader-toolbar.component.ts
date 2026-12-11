@@ -20,6 +20,7 @@ import { ReaderChrome } from '../services/reader-chrome.service';
 import { ViewOptionsComponent } from './view-options.component';
 import { AiService } from '../../ai/ai.service';
 import { PomodoroWidgetComponent } from '../../study/components/pomodoro-widget.component';
+import { PomodoroService } from '../../study/pomodoro.service';
 import { Router } from '@angular/router';
 
 @Component({
@@ -75,7 +76,7 @@ import { Router } from '@angular/router';
           </form>
         </fo-popover>
 
-        <div class="hidden items-center md:flex">
+        <div class="hidden items-center lg:flex">
           <button
             type="button"
             class="icon-btn"
@@ -154,12 +155,12 @@ import { Router } from '@angular/router';
             <fo-icon name="sparkles" />
           </button>
         }
-        <fo-pomodoro-widget class="hidden md:inline-flex" [bookId]="ctrl.bookId()" />
+        <fo-pomodoro-widget class="hidden lg:inline-flex" [bookId]="ctrl.bookId()" />
       }
       <ng-content />
       <button
         type="button"
-        class="icon-btn hidden sm:inline-flex"
+        class="icon-btn hidden lg:inline-flex"
         [attr.aria-pressed]="chrome.focusMode()"
         aria-label="Focus mode"
         title="Focus mode (F)"
@@ -169,7 +170,7 @@ import { Router } from '@angular/router';
       </button>
       <button
         type="button"
-        class="icon-btn hidden sm:inline-flex"
+        class="icon-btn hidden lg:inline-flex"
         [attr.aria-label]="chrome.fullscreen() ? 'Exit full screen' : 'Full screen'"
         title="Full screen (Shift+F)"
         (click)="chrome.toggleFullscreen()"
@@ -193,6 +194,7 @@ export class ReaderToolbarComponent {
   private readonly pageInput = viewChild<ElementRef<HTMLInputElement>>('pageInput');
   protected readonly ai = inject(AiService);
   private readonly router = inject(Router);
+  private readonly pomodoro = inject(PomodoroService);
   protected readonly notesOpen = computed(() => this.store.ui.state().panels.notesPanel.open);
 
   protected toggleNotes(): void {
@@ -248,7 +250,21 @@ export class ReaderToolbarComponent {
 
   protected readonly moreMenu = (): readonly MenuEntry[] => {
     const id = this.ctrl.bookId();
+    // Below 1024px (tablet portrait) the zoom, timer, focus and full-screen buttons live here.
+    const compact: readonly MenuEntry[] = this.chrome.layout.isDesktop()
+      ? []
+      : [
+          { label: 'Zoom in', icon: 'zoom-in', run: () => this.ctrl.zoomStep(1) },
+          { label: 'Zoom out', icon: 'zoom-out', run: () => this.ctrl.zoomStep(-1) },
+          { label: 'Fit whole page', icon: 'maximize', checked: this.ctrl.zoom().mode === 'fit-page', run: () => this.ctrl.setZoom('fit-page') },
+          { kind: 'separator' },
+          { label: this.pomodoro.state().status === 'running' ? 'Pause Pomodoro timer' : 'Start Pomodoro timer', icon: 'timer', run: () => this.pomodoro.toggle(id) },
+          { label: this.chrome.focusMode() ? 'Leave focus mode' : 'Focus mode', icon: 'focus', run: () => this.chrome.toggleFocusMode() },
+          { label: this.chrome.fullscreen() ? 'Exit full screen' : 'Full screen', icon: this.chrome.fullscreen() ? 'minimize' : 'maximize', run: () => this.chrome.toggleFullscreen() },
+          { kind: 'separator' },
+        ];
     return [
+      ...compact,
       ...(this.extraMenu?.() ?? []),
       { label: 'Export annotations…', icon: 'download', run: () => this.exporter.open() },
       { label: 'Flashcards for this book', icon: 'cards', run: () => void this.router.navigate(['/flashcards'], { queryParams: { book: id } }) },
