@@ -197,7 +197,7 @@ export class BookViewComponent implements OnDestroy {
   private swipe: { pointerId: number; x: number; y: number } | null = null;
   /** Where the current touch began, to tell a tap from a drag. */
   private touchStart: { pointerId: number; x: number; y: number; target: EventTarget | null } | null = null;
-  private pan: { pointerId: number; x: number; y: number; left: number; top: number; vx: number; vy: number; t: number; over: number; overY: number } | null = null;
+  private pan: { pointerId: number; x: number; y: number; left: number; top: number; vx: number; vy: number; t: number; over: number; overY: number; t0: number } | null = null;
   /** Live pinch: the book is CSS-scaled while fingers move; the real zoom is applied on release. */
   private livePinch: { z0: number; m0: { x: number; y: number }; q: { x: number; y: number }; s: number; m: { x: number; y: number } } | null = null;
   private glide = 0;
@@ -810,6 +810,7 @@ export class BookViewComponent implements OnDestroy {
           t: performance.now(),
           over: 0,
           overY: 0,
+          t0: performance.now(),
         };
         stage.setPointerCapture(e.pointerId);
         e.preventDefault();
@@ -1014,6 +1015,21 @@ export class BookViewComponent implements OnDestroy {
         book.style.transform = '';
         setTimeout(() => (book.style.transition = ''), 200);
       }
+      // A tap (no drag) while zoomed in: the outer fifth of the screen on each side turns the page;
+      // a finger tap in the middle shows or hides the toolbars.
+      const still = Math.hypot(e.clientX - pan.x, e.clientY - pan.y) < 10 && performance.now() - pan.t0 < 500;
+      if (still) {
+        const r = this.stage().nativeElement.getBoundingClientRect();
+        const fx = (e.clientX - r.left) / Math.max(1, r.width);
+        const side: TurnDirection | null = fx < 0.2 ? 'prev' : fx > 0.8 ? 'next' : null;
+        if (side) {
+          if (this.canTurn(side)) this.zoomedTurn(side);
+        } else if (e.pointerType !== 'mouse') {
+          this.touchStart = null;
+          this.chrome.tapToggle();
+        }
+        return;
+      }
       const dir: TurnDirection | null = Math.abs(pan.over) > 90 && Math.abs(pan.over) > Math.abs(pan.overY) ? (pan.over > 0 ? 'next' : 'prev') : null;
       if (dir && this.canTurn(dir)) {
         this.zoomedTurn(dir);
@@ -1044,6 +1060,7 @@ export class BookViewComponent implements OnDestroy {
     if (!start || start.pointerId !== e.pointerId) return;
     this.touchStart = null;
     if (Math.hypot(e.clientX - start.x, e.clientY - start.y) > 10 || this.drag || this.turn) return;
+    if (!this.layout().fits) return; // zoomed in: the tap zones handle it
     const book = this.bookEl()?.nativeElement;
     const target = start.target;
     if (!book || !(target instanceof Node) || book.contains(target)) return;
